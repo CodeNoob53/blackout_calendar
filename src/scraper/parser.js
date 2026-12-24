@@ -51,6 +51,14 @@ export function hasScheduleKeywords(text) {
     /оновлено\s+графік/i.test(text);
 }
 
+/**
+ * Чи стосується повідомлення лише частини споживачів (правий/лівий берег).
+ * Такий графік не можна записувати поверх загальнообласного.
+ */
+export function isPartialRegionalSchedule(text) {
+  return /(?:стосуються\s+(?:тільки|лише)|для|уваги)\s+(?:мешканців\s+)?(?:право|ліво)бережн/i.test(text);
+}
+
 export function parseScheduleMessage(text, baseDateStr = null) {
   const date = extractDate(text, baseDateStr);
 

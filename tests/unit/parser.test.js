@@ -1,4 +1,4 @@
-import { parseScheduleMessage, hasScheduleKeywords } from '../../src/scraper/parser.js';
+import { parseScheduleMessage, hasScheduleKeywords, isPartialRegionalSchedule } from '../../src/scraper/parser.js';
 
 describe('parseScheduleMessage', () => {
   it('parses queues with emoji bullet prefix', () => {
@@ -118,5 +118,18 @@ describe('hasScheduleKeywords', () => {
 
   it('ignores unrelated posts', () => {
     expect(hasScheduleKeywords('Час передавати покази електролічильників')).toBe(false);
+  });
+});
+
+describe('isPartialRegionalSchedule', () => {
+  it('detects schedules for one river bank only', () => {
+    expect(isPartialRegionalSchedule('До уваги мешканців правобережної частини Дніпровського району!')).toBe(true);
+    expect(isPartialRegionalSchedule('Дані зміни стосуються тільки мешканців правобережної частини')).toBe(true);
+    expect(isPartialRegionalSchedule('ОНОВЛЕНО ГПВ (для мешканців правобережної частини)')).toBe(true);
+  });
+
+  it('keeps region-wide schedules and news mentioning the right bank', () => {
+    expect(isPartialRegionalSchedule('24 грудня по Запорізькій області будуть застосовані ГПВ')).toBe(false);
+    expect(isPartialRegionalSchedule('Складна ситуація з електропостачанням правобережної частини Запоріжжя')).toBe(false);
   });
 });
