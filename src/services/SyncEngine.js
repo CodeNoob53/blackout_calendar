@@ -10,7 +10,7 @@
 
 import { fetchTelegramUpdates } from "../scraper/telegramScraper.js";
 import { fetchZoeUpdates, parseZoeHTML } from "../scraper/zoeScraper.js";
-import { parseScheduleMessage, isOnlyChangeWarning, hasScheduleKeywords } from "../scraper/parser.js";
+import { parseScheduleMessage, isOnlyChangeWarning, hasScheduleKeywords, isPartialRegionalSchedule } from "../scraper/parser.js";
 import { db } from "../db.js";
 import { invalidateScheduleCaches } from "../utils/cacheHelper.js";
 import Logger from "../utils/logger.js";
@@ -158,6 +158,12 @@ async function fetchAllTelegramUpdates() {
     const hasKeywords = hasScheduleKeywords(m.text);
 
     if (!hasKeywords) return false;
+
+    // Графік лише для одного берега не повинен замінювати загальний
+    if (isPartialRegionalSchedule(m.text)) {
+      Logger.debug('SyncEngine', `Skipping partial (river bank only) schedule: ${m.id}`);
+      return false;
+    }
 
     // Відкидаємо повідомлення які є тільки попередженнями без графіку
     if (isOnlyChangeWarning(m.text)) {
