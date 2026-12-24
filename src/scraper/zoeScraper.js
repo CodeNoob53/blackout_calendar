@@ -1,6 +1,7 @@
 import * as cheerio from "cheerio";
 import axios from "axios";
-import { parseScheduleMessage } from "./parser.js";
+import { parseScheduleMessage, isPartialRegionalSchedule } from "./parser.js";
+import { getKyivDate, addDays, kyivTimeToUTC } from "../utils/dateUtils.js";
 import config from "../config/index.js";
 import Logger from "../utils/logger.js";
 import https from "https";
@@ -170,35 +171,57 @@ export async function fetchZoeUpdates() {
 }
 
 /**
- * Витягує час оновлення з заголовка "(оновлено о XX:XX)"
- * Повертає ISO timestamp для вказаної дати з вказаним часом
- * @param {string} text - Текст для пошуку часу
- * @param {string} scheduleDate - Дата графіка в форматі YYYY-MM-DD (опціонально)
+ * Витягує час із заголовка "(оновлено 08:52)" або "(оновлено о 21:34)"
+ * @returns {{hours: number, minutes: number}|null}
  */
-function extractUpdateTime(text, scheduleDate = null) {
-  // Шукаємо "(оновлено о 21:34)" або "(оновлено о 21:34)"
-  const timeMatch = text.match(/\(оновлено\s+о\s+(\d{1,2}):(\d{2})\)/i);
+function extractUpdateTime(text) {
+  const match = text.match(/\(\s*оновлено\s+(?:о\s+)?(\d{1,2}):(\d{2})\s*\)/i);
+  return match ? { hours: Number(match[1]), minutes: Number(match[2]) } : null;
+}
 
-  if (timeMatch) {
-    const hours = parseInt(timeMatch[1], 10);
-    const minutes = parseInt(timeMatch[2], 10);
+/**
+ * Проставляє messageDate (ISO) оновленням із сайту.
+ *
+ * На сторінці оновлення однієї дати йдуть від нових до старих, а в заголовку
+ * є тільки час. Графік публікують напередодні, тому якщо час "старішого" блоку
+ * не раніший за новіший (або він ще не настав), це попередня доба.
+ */
+function assignMessageDates(schedules, now = new Date()) {
+  const previousByDate = new Map();
 
-    // Створюємо дату з вказаним часом (київський час UTC+2)
-    let updateDate;
-    if (scheduleDate) {
-      // Використовуємо дату графіка
-      const [year, month, day] = scheduleDate.split('-').map(Number);
-      updateDate = new Date(year, month - 1, day, hours, minutes, 0);
-    } else {
-      // Використовуємо сьогоднішню дату
-      const now = new Date();
-      updateDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, 0);
+  for (const schedule of schedules) {
+    const { updateTime } = schedule;
+    delete schedule.updateTime;
+    schedule.messageDate = null;
+    if (!updateTime) continue;
+
+    const { date } = schedule.parsed;
+    const upperBound = previousByDate.get(date) ?? now;
+    let day = date > getKyivDate() ? getKyivDate() : date;
+    let published = kyivTimeToUTC(day, updateTime.hours, updateTime.minutes);
+
+    while (published >= upperBound) {
+      day = addDays(day, -1);
+      published = kyivTimeToUTC(day, updateTime.hours, updateTime.minutes);
     }
 
-    return updateDate.toISOString();
+    previousByDate.set(date, published);
+    schedule.messageDate = published.toISOString();
   }
 
-  return null;
+  return schedules;
+}
+
+/**
+ * Відкидає неповні оновлення: серед дня сайт публікує списки лише з частиною черг,
+ * і такий список затер би повний графік дати
+ */
+function dropIncompleteSchedules(schedules) {
+  const maxByDate = new Map();
+  for (const { parsed } of schedules) {
+    maxByDate.set(parsed.date, Math.max(maxByDate.get(parsed.date) ?? 0, parsed.queues.length));
+  }
+  return schedules.filter(({ parsed }) => parsed.queues.length === maxByDate.get(parsed.date));
 }
 
 /**
@@ -213,7 +236,6 @@ export function parseZoeHTML(html) {
 
   const $ = cheerio.load(html);
   const schedules = [];
-  const dateUpdateTimes = new Map(); // Зберігаємо час оновлення для кожної дати
   const seenContent = new Set(); // Дедуплікація контенту
   let positionIndex = 0; // Лічильник позиції на сторінці
 
@@ -231,24 +253,11 @@ export function parseZoeHTML(html) {
       const $header = $(el);
       const headerText = $header.text();
 
-      // Спочатку витягуємо дату з заголовка, щоб використати її для extractUpdateTime
-      const headerParsed = parseScheduleMessage(headerText);
-      const headerDate = headerParsed?.date;
-
       // Витягуємо час оновлення з заголовка або батьківського елемента
-      // (час може бути поза тегом <strong>, наприклад: <strong>...</strong> (оновлено о 21:34))
-      let updateTime = extractUpdateTime(headerText, headerDate);
+      // (час може бути поза тегом <strong>, наприклад: <strong>...</strong> (оновлено 21:34))
+      let updateTime = extractUpdateTime(headerText);
       if (!updateTime && $header.parent().length) {
-        const parentText = $header.parent().text();
-        updateTime = extractUpdateTime(parentText, headerDate);
-      }
-
-      // Якщо знайшли час оновлення і дату, зберігаємо час для цієї дати
-      if (updateTime && headerDate) {
-        // Зберігаємо або оновлюємо час для цієї дати (зберігаємо найпізніший)
-        if (!dateUpdateTimes.has(headerDate) || new Date(updateTime) > new Date(dateUpdateTimes.get(headerDate))) {
-          dateUpdateTimes.set(headerDate, updateTime);
-        }
+        updateTime = extractUpdateTime($header.parent().text());
       }
 
       let content = headerText;
@@ -293,6 +302,11 @@ export function parseZoeHTML(html) {
       // Очищаємо текст від зайвих пробілів
       content = content.replace(/\s+/g, ' ').trim();
 
+      // Графік лише для одного берега не повинен замінювати загальний
+      if (isPartialRegionalSchedule(content)) {
+        return;
+      }
+
       if (content.includes('ГПВ') || content.includes('Черга') || content.match(/\d\.\d\s*:/)) {
         const parsed = parseScheduleMessage(content);
 
@@ -309,16 +323,10 @@ export function parseZoeHTML(html) {
           }
           seenContent.add(contentHash);
 
-          // Визначаємо messageDate: спочатку з поточного заголовка, якщо немає - з dateUpdateTimes
-          let finalUpdateTime = updateTime;
-          if (!finalUpdateTime && dateUpdateTimes.has(parsed.date)) {
-            finalUpdateTime = dateUpdateTimes.get(parsed.date);
-          }
-
           const newSchedule = {
             parsed,
             source: 'zoe',
-            messageDate: finalUpdateTime, // Час оновлення з заголовка "(оновлено о XX:XX)"
+            updateTime, // перетворюється на messageDate в assignMessageDates
             rawText: content.substring(0, 300),
             pagePosition: positionIndex++ // Позиція на сторінці (від 0)
           };
@@ -336,7 +344,7 @@ export function parseZoeHTML(html) {
         const $el = $(el);
         const text = $el.text();
 
-        if (text.includes('ГПВ') || text.includes('Черга') || text.match(/\d\.\d\s*:/)) {
+        if (!isPartialRegionalSchedule(text) && (text.includes('ГПВ') || text.includes('Черга') || text.match(/\d\.\d\s*:/))) {
           const parsed = parseScheduleMessage(text);
           if (parsed.date && parsed.queues.length > 0) {
             schedules.push({
@@ -354,7 +362,7 @@ export function parseZoeHTML(html) {
     Logger.error('ZoeScraper', 'Error parsing HTML', error);
   }
 
-  return schedules;
+  return dropIncompleteSchedules(assignMessageDates(schedules));
 }
 
 // Legacy update function removed in favor of SyncEngine orchestrator
