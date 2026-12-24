@@ -121,6 +121,35 @@ describe('hasScheduleKeywords', () => {
   });
 });
 
+describe('text after the last queue', () => {
+  it('keeps the last queue when an unknown sentence follows it', () => {
+    const text = 'Оновлено графік на 24 грудня.6.1: 14:30 – 19:306.2: 14:30 – 19:30.‼️Увага!!! Дані зміни';
+
+    const result = parseScheduleMessage(text, '2026-12-24T08:24:51+00:00');
+
+    expect(result.queues.map((q) => q.queue)).toEqual(['6.1', '6.2']);
+    expect(result.queues[1].intervals).toEqual([{ start: '14:30', end: '19:30' }]);
+  });
+
+  it('keeps the last "⚡ Черга" line followed by a warning', () => {
+    const text = 'Графік на 22.12.2026:⚡ Черга 6.2 з 08:30 до 13:30 з 17:30 до 22:30⚠️ Час відключень може змінюватися';
+
+    const result = parseScheduleMessage(text, '2026-12-21T22:30:19+00:00');
+
+    expect(result.queues).toEqual([
+      { queue: '6.2', intervals: [{ start: '08:30', end: '13:30' }, { start: '17:30', end: '22:30' }] }
+    ]);
+  });
+
+  it('does not add the industrial limits sentence to the last queue', () => {
+    const text = 'ГПВ на 24 грудня 6.2: 09:30 – 14:30, 23:00 – 24:00Також з 00:00 до 24:00 діятимуть ГОП';
+
+    const result = parseScheduleMessage(text, '2026-12-23T19:32:46+00:00');
+
+    expect(result.queues[0].intervals).toHaveLength(2);
+  });
+});
+
 describe('isPartialRegionalSchedule', () => {
   it('detects schedules for one river bank only', () => {
     expect(isPartialRegionalSchedule('До уваги мешканців правобережної частини Дніпровського району!')).toBe(true);
